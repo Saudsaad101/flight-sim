@@ -2,24 +2,26 @@ import Foundation
 import AVFoundation
 import UIKit
 
-/// الصوت الرئيس تسجيل A320 حقيقي مرخص. لا طبقات ضجيج مولدة مستمرة:
-/// كانت تعطي إحساس مذياع بلا إشارة. المولد مقتصر على أصوات قصيرة
-/// خفيفة (عجلات/قلابات/لمس/تحذير) ونداءات إنجليزية مع ترجمة اختيارية.
+/// أصوات مولدة برمجياً بالكامل، دون أي تسجيلات محمية:
+/// طبقة محرك نفاث (ضجيج مصفى وطنين)، طبقة رياح تزيد مع السرعة،
+/// أجواء مقصورة خفيفة، أصوات ميكانيكية للعجلات والقلابات واللمس،
+/// نداءات إنجليزية بصوت مولد مع ترجمة عربية اختيارية، وتحذيرات مميزة النغمة.
 final class SoundEngine {
     static let shared = SoundEngine()
     private let engine = AVAudioEngine()
+    private let enginePlayer = AVAudioPlayerNode()
+    private let windPlayer = AVAudioPlayerNode()
+    private let cabinPlayer = AVAudioPlayerNode()
+    private let fanPlayer = AVAudioPlayerNode()   // رنين مروحة المحرك
+    private let exhaustPlayer = AVAudioPlayerNode() // هدير عادم منخفض
     private let synth = AVSpeechSynthesizer()
     /// طبقة صوت حقيقية قابلة للاستبدال: ملف واحد يبدل دون تغيير منطق المحاكي.
     /// التسجيل: George Papargyris، CC BY 4.0، مقطع نظيف بلا إعلانات، معالج لمنظور القمرة.
     private var realEngine: AVAudioPlayer?
     private var started = false
     var enabled = true
-    /// سرعة النطق: مضاعف يحفظه المستخدم، الافتراضي أسرع من السابق بوضوح.
     var speechRateFactor: Double {
-        get {
-            let v = UserDefaults.standard.double(forKey: "speechRateFactor")
-            return v == 0 ? 1.3 : min(2.0, max(0.8, v))
-        }
+        get { let v = UserDefaults.standard.double(forKey: "speechRateFactor"); return v == 0 ? 1.3 : min(2.0, max(0.8, v)) }
         set { UserDefaults.standard.set(min(2.0, max(0.8, newValue)), forKey: "speechRateFactor") }
     }
     /// صيغة واحدة صريحة لكل الوصلات وكل الـbuffers.
@@ -38,7 +40,7 @@ final class SoundEngine {
         audioFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)
             ?? engine.mainMixerNode.outputFormat(forBus: 0)
         oneShotPlayers = (0..<8).map { _ in AVAudioPlayerNode() }
-        for p in oneShotPlayers {
+        for p in [enginePlayer, windPlayer, cabinPlayer, fanPlayer, exhaustPlayer] + oneShotPlayers {
             engine.attach(p)
             engine.connect(p, to: engine.mainMixerNode, format: audioFormat)
         }
@@ -72,16 +74,74 @@ final class SoundEngine {
         return buffer
     }
 
+    private func noiseBuffer(filter: Float, humFrequency: Float, humLevel: Float) -> AVAudioPCMBuffer? {
+        let rate = Float(audioFormat.sampleRate)
+        let frames = rate * 2
+        var last: Float = 0
+        return makeBuffer(seconds: 2) { i in
+            let white = Float.random(in: -1...1)
+            last = last * filter + white * (1 - filter)
+            let hum = sin(Float(i) * 2 * .pi * humFrequency / rate) * humLevel
+            // تلاشٍ عند الطرفين حتى لا يظهر قطع عند التكرار
+            let edge = min(Float(i), frames - Float(i)) / 4000
+            return (last * 2.2 + hum) * min(1, edge)
+        }
+    }
+
+    /// رنين مروحة توافقي: تردد أساسي وتوافقياته، تتصاعد حدته مع الدفع.
+    private func fanBuffer() -> AVAudioPCMBuffer? {
+        let rate = Float(audioFormat.sampleRate)
+        let frames = rate * 2
+        return makeBuffer(seconds: 2) { i in
+            let t = Float(i) / rate
+            var v: Float = 0
+            // شفرات المروحة: أساسي حول 380 هرتز وتوافقيات متناقصة
+            for (mult, level) in [(Float(1), Float(0.5)), (2, 0.28), (3, 0.16), (4.02, 0.09), (5.98, 0.05)] {
+                v += sin(2 * .pi * 380 * mult * t) * level
+            }
+            // اهتزاز طفيف في الحدّة يعطي إحساس الدوران
+            v *= 0.9 + 0.1 * sin(2 * .pi * 7 * t)
+            let edge = min(Float(i), frames - Float(i)) / 4000
+            return v * 0.35 * min(1, edge)
+        }
+    }
+
     func startEngineSound() {
         guard enabled, !started else { return }
         // إن فشل بدء المحرك نتجاوز الطبقات المولدة ونبقي التسجيل
         // الحقيقي والنداءات، بدل الانهيار.
-        // لا طبقات ضجيج مولدة مستمرة إطلاقاً؛ التسجيل الحقيقي وحده.
+        if ensureEngineRunning() {
+        if let b = noiseBuffer(filter: 0.94, humFrequency: 85, humLevel: 0.06) {
+            enginePlayer.scheduleBuffer(b, at: nil, options: .loops)
+            enginePlayer.volume = 0.06
+            enginePlayer.play()
+        }
+        if let b = noiseBuffer(filter: 0.55, humFrequency: 0, humLevel: 0) {
+            windPlayer.scheduleBuffer(b, at: nil, options: .loops)
+            windPlayer.volume = 0
+            windPlayer.play()
+        }
+        if let b = noiseBuffer(filter: 0.985, humFrequency: 120, humLevel: 0.015) {
+            cabinPlayer.scheduleBuffer(b, at: nil, options: .loops)
+            cabinPlayer.volume = 0.035
+            cabinPlayer.play()
+        }
+        if let b = fanBuffer() {
+            fanPlayer.scheduleBuffer(b, at: nil, options: .loops)
+            fanPlayer.volume = 0.02
+            fanPlayer.play()
+        }
+        if let b = noiseBuffer(filter: 0.995, humFrequency: 42, humLevel: 0.22) {
+            exhaustPlayer.scheduleBuffer(b, at: nil, options: .loops)
+            exhaustPlayer.volume = 0.08
+            exhaustPlayer.play()
+        }
+        }
         if let url = Bundle.main.url(forResource: "engine-loop", withExtension: "mp3"),
            let player = try? AVAudioPlayer(contentsOf: url) {
             player.numberOfLoops = -1
             player.enableRate = true
-            player.volume = 0.35
+            player.volume = 0.08
             player.prepareToPlay()
             player.play()
             realEngine = player
@@ -92,16 +152,26 @@ final class SoundEngine {
     /// مستويات الصوت تتبع الخانق وسرعة الهواء كما في الطائرة الحقيقية.
     func setFlight(throttle: Double, speed: Double) {
         guard started else { return }
-        // التسجيل الحقيقي هو الصوت الوحيد المستمر، بحجم واضح.
-        // مدى معدل ضيق حتى لا يتشوه الصوت كالمذياع.
-        let t = min(100, max(0, throttle)) / 100
-        realEngine?.volume = Float(min(1.0, 0.30 + t * 0.62 + speed / 450 * 0.08))
-        realEngine?.rate = Float(0.88 + t * 0.24)
+        // ضجيج نفاث عريض يتصاعد مع الدفع
+        enginePlayer.volume = Float(0.02 + throttle / 100 * 0.18)
+        enginePlayer.rate = Float(0.75 + throttle / 100 * 0.8)
+        // رنين المروحة: حدّته وحجمه يتبعان دوران المحرك، أوضح عند الإقلاع
+        fanPlayer.volume = Float(0.008 + pow(throttle / 100, 1.6) * 0.14)
+        fanPlayer.rate = Float(0.55 + throttle / 100 * 1.15)
+        // هدير العادم المنخفض: قوة جسدية عند الدفع العالي
+        exhaustPlayer.volume = Float(0.03 + pow(throttle / 100, 2) * 0.22)
+        exhaustPlayer.rate = Float(0.8 + throttle / 100 * 0.45)
+        // التسجيل الحقيقي هو الطبقة الرئيسة، والمولد يدعمها بهدوء
+        realEngine?.volume = Float(0.06 + throttle / 100 * 0.62 + speed / 450 * 0.12)
+        realEngine?.rate = Float(0.82 + throttle / 100 * 0.38)
+        windPlayer.volume = Float(min(0.32, speed / 450 * 0.32))
+        windPlayer.rate = Float(0.7 + speed / 450 * 0.7)
     }
 
     func setThrottle(_ percent: Double) { setFlight(throttle: percent, speed: 0) }
 
     func stopEngineSound() {
+        enginePlayer.stop(); windPlayer.stop(); cabinPlayer.stop(); fanPlayer.stop(); exhaustPlayer.stop()
         realEngine?.stop(); realEngine = nil
         started = false
     }
@@ -135,22 +205,22 @@ final class SoundEngine {
 
     /// صوت نزول العجلات: هدير هواء وطقطقة قفل.
     func gearSound() {
-        burst(duration: 1.2, filter: 0.92, level: 0.18)
+        burst(duration: 1.2, filter: 0.7, level: 0.5)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-            self?.burst(duration: 0.25, filter: 0.85, level: 0.25, thump: 0.3)
+            self?.burst(duration: 0.25, filter: 0.3, level: 0.7, thump: 0.4)
             self?.haptic(.rigid)
         }
     }
 
     /// صوت تحرك القلابات: أزيز محرك كهربائي قصير.
     func flapsSound() {
-        beep(frequency: 220, duration: 0.7, level: 0.05)
-        burst(duration: 0.7, filter: 0.96, level: 0.08)
+        beep(frequency: 220, duration: 0.7, level: 0.12)
+        burst(duration: 0.7, filter: 0.9, level: 0.25)
     }
 
     /// صدمة اللمس: ضربة منخفضة واهتزاز.
     func touchdownSound() {
-        burst(duration: 0.6, filter: 0.94, level: 0.3, thump: 0.7)
+        burst(duration: 0.6, filter: 0.85, level: 0.8, thump: 0.9)
         haptic(.heavy)
     }
 
@@ -183,7 +253,6 @@ final class SoundEngine {
     /// نداء إنجليزي واقعي، تليه ترجمة عربية إذا فُعّلت.
     func callout(_ english: String, arabic: String? = nil, translate: Bool) {
         guard enabled else { return }
-        // النداء الجديد يلغي القديم حتى لا تتراكم النداءات عند التسريع.
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         let u = AVSpeechUtterance(string: english)
         u.voice = AVSpeechSynthesisVoice(language: "en-US")
