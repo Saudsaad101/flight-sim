@@ -15,6 +15,9 @@ final class SoundEngine {
     private let fanPlayer = AVAudioPlayerNode()   // رنين مروحة المحرك
     private let exhaustPlayer = AVAudioPlayerNode() // هدير عادم منخفض
     private let synth = AVSpeechSynthesizer()
+    /// طبقة صوت حقيقية قابلة للاستبدال: ملف واحد يبدل دون تغيير منطق المحاكي.
+    /// التسجيل: George Papargyris، CC BY 4.0، مقطع نظيف بلا إعلانات، معالج لمنظور القمرة.
+    private var realEngine: AVAudioPlayer?
     private var started = false
     var enabled = true
 
@@ -95,6 +98,15 @@ final class SoundEngine {
             exhaustPlayer.volume = 0.08
             exhaustPlayer.play()
         }
+        if let url = Bundle.main.url(forResource: "engine-loop", withExtension: "mp3"),
+           let player = try? AVAudioPlayer(contentsOf: url) {
+            player.numberOfLoops = -1
+            player.enableRate = true
+            player.volume = 0.08
+            player.prepareToPlay()
+            player.play()
+            realEngine = player
+        }
         started = true
     }
 
@@ -102,15 +114,18 @@ final class SoundEngine {
     func setFlight(throttle: Double, speed: Double) {
         guard started else { return }
         // ضجيج نفاث عريض يتصاعد مع الدفع
-        enginePlayer.volume = Float(0.05 + throttle / 100 * 0.5)
+        enginePlayer.volume = Float(0.02 + throttle / 100 * 0.18)
         enginePlayer.rate = Float(0.75 + throttle / 100 * 0.8)
         // رنين المروحة: حدّته وحجمه يتبعان دوران المحرك، أوضح عند الإقلاع
-        fanPlayer.volume = Float(0.015 + pow(throttle / 100, 1.6) * 0.34)
+        fanPlayer.volume = Float(0.008 + pow(throttle / 100, 1.6) * 0.14)
         fanPlayer.rate = Float(0.55 + throttle / 100 * 1.15)
         // هدير العادم المنخفض: قوة جسدية عند الدفع العالي
-        exhaustPlayer.volume = Float(0.06 + pow(throttle / 100, 2) * 0.55)
+        exhaustPlayer.volume = Float(0.03 + pow(throttle / 100, 2) * 0.22)
         exhaustPlayer.rate = Float(0.8 + throttle / 100 * 0.45)
-        windPlayer.volume = Float(min(0.4, speed / 450 * 0.4))
+        // التسجيل الحقيقي هو الطبقة الرئيسة، والمولد يدعمها بهدوء
+        realEngine?.volume = Float(0.06 + throttle / 100 * 0.62 + speed / 450 * 0.12)
+        realEngine?.rate = Float(0.82 + throttle / 100 * 0.38)
+        windPlayer.volume = Float(min(0.32, speed / 450 * 0.32))
         windPlayer.rate = Float(0.7 + speed / 450 * 0.7)
     }
 
@@ -118,6 +133,7 @@ final class SoundEngine {
 
     func stopEngineSound() {
         enginePlayer.stop(); windPlayer.stop(); cabinPlayer.stop(); fanPlayer.stop(); exhaustPlayer.stop()
+        realEngine?.stop(); realEngine = nil
         started = false
     }
 

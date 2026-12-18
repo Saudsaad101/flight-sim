@@ -190,6 +190,10 @@ struct ContentView: View {
                         SoundEngine.shared.enabled = on
                         if !on { SoundEngine.shared.stopEngineSound() }
                     }
+                Section("شكر ومصادر الصوت") {
+                    Text("صوت المحرك الحقيقي: تسجيل A320 من داخل الطائرة بقلم George Papargyris، برخصة CC BY 4.0 عبر Freesound، قصصنا منه مقطعاً نظيفاً بلا إعلانات طاقم أو أصوات ركاب وعالجناه بمعادل صوت لمنظور غرفة القيادة. بقية الأصوات مولدة برمجياً.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section {
                     Text("محاكي صوتي مبسط واقعي الإحساس، ليس محاكي تدريب معتمداً. إعداد سعود العريفي.")
                         .font(.footnote).foregroundStyle(.secondary)
