@@ -12,12 +12,14 @@ final class SoundEngine {
     private let enginePlayer = AVAudioPlayerNode()
     private let windPlayer = AVAudioPlayerNode()
     private let cabinPlayer = AVAudioPlayerNode()
+    private let fanPlayer = AVAudioPlayerNode()   // رنين مروحة المحرك
+    private let exhaustPlayer = AVAudioPlayerNode() // هدير عادم منخفض
     private let synth = AVSpeechSynthesizer()
     private var started = false
     var enabled = true
 
     private init() {
-        for p in [enginePlayer, windPlayer, cabinPlayer] {
+        for p in [enginePlayer, windPlayer, cabinPlayer, fanPlayer, exhaustPlayer] {
             engine.attach(p)
             engine.connect(p, to: engine.mainMixerNode, format: nil)
         }
@@ -43,6 +45,28 @@ final class SoundEngine {
         return buffer
     }
 
+    /// رنين مروحة توافقي: تردد أساسي وتوافقياته، تتصاعد حدته مع الدفع.
+    private func fanBuffer() -> AVAudioPCMBuffer? {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+        let frames = AVAudioFrameCount(44100 * 2)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
+        buffer.frameLength = frames
+        let data = buffer.floatChannelData![0]
+        for i in 0..<Int(frames) {
+            let t = Float(i) / 44100
+            var v: Float = 0
+            // شفرات المروحة: أساسي حول 380 هرتز وتوافقيات متناقصة
+            for (mult, level) in [(Float(1), Float(0.5)), (2, 0.28), (3, 0.16), (4.02, 0.09), (5.98, 0.05)] {
+                v += sin(2 * .pi * 380 * mult * t) * level
+            }
+            // اهتزاز طفيف في الحدّة يعطي إحساس الدوران
+            v *= 0.9 + 0.1 * sin(2 * .pi * 7 * t)
+            let edge = min(Float(i), Float(frames) - Float(i)) / 4000
+            data[i] = v * 0.35 * min(1, edge)
+        }
+        return buffer
+    }
+
     func startEngineSound() {
         guard enabled, !started else { return }
         if !engine.isRunning { try? engine.start() }
@@ -61,14 +85,31 @@ final class SoundEngine {
             cabinPlayer.volume = 0.035
             cabinPlayer.play()
         }
+        if let b = fanBuffer() {
+            fanPlayer.scheduleBuffer(b, at: nil, options: .loops)
+            fanPlayer.volume = 0.02
+            fanPlayer.play()
+        }
+        if let b = noiseBuffer(filter: 0.995, humFrequency: 42, humLevel: 0.22) {
+            exhaustPlayer.scheduleBuffer(b, at: nil, options: .loops)
+            exhaustPlayer.volume = 0.08
+            exhaustPlayer.play()
+        }
         started = true
     }
 
     /// مستويات الصوت تتبع الخانق وسرعة الهواء كما في الطائرة الحقيقية.
     func setFlight(throttle: Double, speed: Double) {
         guard started else { return }
-        enginePlayer.volume = Float(0.05 + throttle / 100 * 0.55)
+        // ضجيج نفاث عريض يتصاعد مع الدفع
+        enginePlayer.volume = Float(0.05 + throttle / 100 * 0.5)
         enginePlayer.rate = Float(0.75 + throttle / 100 * 0.8)
+        // رنين المروحة: حدّته وحجمه يتبعان دوران المحرك، أوضح عند الإقلاع
+        fanPlayer.volume = Float(0.015 + pow(throttle / 100, 1.6) * 0.34)
+        fanPlayer.rate = Float(0.55 + throttle / 100 * 1.15)
+        // هدير العادم المنخفض: قوة جسدية عند الدفع العالي
+        exhaustPlayer.volume = Float(0.06 + pow(throttle / 100, 2) * 0.55)
+        exhaustPlayer.rate = Float(0.8 + throttle / 100 * 0.45)
         windPlayer.volume = Float(min(0.4, speed / 450 * 0.4))
         windPlayer.rate = Float(0.7 + speed / 450 * 0.7)
     }
@@ -76,7 +117,7 @@ final class SoundEngine {
     func setThrottle(_ percent: Double) { setFlight(throttle: percent, speed: 0) }
 
     func stopEngineSound() {
-        enginePlayer.stop(); windPlayer.stop(); cabinPlayer.stop()
+        enginePlayer.stop(); windPlayer.stop(); cabinPlayer.stop(); fanPlayer.stop(); exhaustPlayer.stop()
         started = false
     }
 
