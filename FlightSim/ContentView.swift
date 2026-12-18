@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var sim = Simulator()
+    @State private var speechRate = SoundEngine.shared.speechRateFactor
 
     var body: some View {
         TabView {
@@ -110,12 +111,11 @@ struct ContentView: View {
                         .accessibilityHint(sim.gearDown ? "العجلات نازلة الآن، ارفعها بعد الإقلاع" : "العجلات مرفوعة الآن، أنزلها قبل الهبوط")
                         Button("Flaps \(sim.flaps) — بدّل القلابات") { sim.cycleFlaps() }
                             .accessibilityHint("القلابات تزيد الرفع عند السرعات المنخفضة")
-                        Picker("تسريع الزمن", selection: $sim.timeScale) {
-                            Text("طبيعي").tag(1.0)
-                            Text("10 أضعاف").tag(10.0)
-                            Text("60 ضعفاً").tag(60.0)
-                        }
-                        .accessibilityHint("يسرع الرحلة حتى لا تستغرق ساعات")
+                        Text("تسريع الزمن").font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        timeScaleButton(1.0, "سرعة طبيعية", "زمن حقيقي، الرحلة نحو ساعة ونصف")
+                        timeScaleButton(10.0, "تسريع 10 أضعاف", "الطيران نحو 9 دقائق")
+                        timeScaleButton(60.0, "تسريع 60 ضعفاً", "الطيران نحو دقيقة ونصف، ويخفض تلقائياً عند الاقتراب")
                     }
                 }
 
@@ -127,6 +127,25 @@ struct ContentView: View {
             }
             .navigationTitle("محاكي الطيران")
         }
+    }
+
+    private func timeScaleButton(_ value: Double, _ name: String, _ hint: String) -> some View {
+        let selected = sim.timeScale == value
+        return Button {
+            sim.timeScale = value
+            SoundEngine.shared.speakArabic(selected ? "\(name)، مختارة" : "اخترت \(name)")
+        } label: {
+            HStack {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                Text(name).font(.body)
+                Spacer()
+                if selected { Text("مختارة").foregroundStyle(.secondary) }
+            }
+            .frame(minHeight: 44)
+        }
+        .accessibilityLabel("\(name)\(selected ? "، مختارة الآن" : "")")
+        .accessibilityHint(hint)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
     }
 
     private func instrument(_ name: String, _ value: String, _ hint: String) -> some View {
@@ -190,8 +209,36 @@ struct ContentView: View {
                         SoundEngine.shared.enabled = on
                         if !on { SoundEngine.shared.stopEngineSound() }
                     }
+                Section("سرعة النطق") {
+                    Text("سرعة نطق النداءات: \(Int(speechRate * 100)) بالمئة")
+                        .accessibilityLabel("سرعة نطق النداءات الحالية \(Int(speechRate * 100)) بالمئة")
+                    Slider(value: $speechRate, in: 0.8...2.0, step: 0.1)
+                        .accessibilityLabel("منزلق سرعة النطق")
+                        .accessibilityValue("\(Int(speechRate * 100)) بالمئة")
+                        .accessibilityHint("اسحب لأعلى للإسراع ولأسفل للإبطاء، ويطبق فوراً ويحفظ")
+                        .onChange(of: speechRate) { _, v in
+                            SoundEngine.shared.speechRateFactor = v
+                        }
+                    HStack {
+                        Button("أبطأ") {
+                            speechRate = max(0.8, speechRate - 0.1)
+                            SoundEngine.shared.speechRateFactor = speechRate
+                            SoundEngine.shared.previewSpeechRate()
+                        }
+                        .accessibilityHint("ينقص سرعة النطق 10 بالمئة ويسمعك مثالاً")
+                        Spacer()
+                        Button("أسرع") {
+                            speechRate = min(2.0, speechRate + 0.1)
+                            SoundEngine.shared.speechRateFactor = speechRate
+                            SoundEngine.shared.previewSpeechRate()
+                        }
+                        .accessibilityHint("يزيد سرعة النطق 10 بالمئة ويسمعك مثالاً")
+                    }
+                    Button("اسمع مثالاً على السرعة") { SoundEngine.shared.previewSpeechRate() }
+                        .accessibilityHint("يقرأ نداء إقلاع بالإنجليزية ثم بالعربية بالسرعة الحالية")
+                }
                 Section("شكر ومصادر الصوت") {
-                    Text("صوت المحرك الحقيقي: تسجيل A320 من داخل الطائرة بقلم George Papargyris، برخصة CC BY 4.0 عبر Freesound، قصصنا منه مقطعاً نظيفاً بلا إعلانات طاقم أو أصوات ركاب وعالجناه بمعادل صوت لمنظور غرفة القيادة. بقية الأصوات مولدة برمجياً.")
+                    Text("صوت المحرك الحقيقي: تسجيل A320 من داخل الطائرة بقلم George Papargyris، برخصة CC BY 4.0 عبر Freesound، قصصنا منه مقطعاً نظيفاً بلا إعلانات طاقم أو أصوات ركاب وعالجناه بمعادل صوت لمنظور غرفة القيادة. لا طبقات ضجيج مولدة مستمرة؛ الأصوات القصيرة كالعجلات والتحذيرات مولدة خفيفة.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section {
