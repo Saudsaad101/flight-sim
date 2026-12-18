@@ -45,6 +45,10 @@ final class Simulator: ObservableObject {
     @Published var gearDown = true
     @Published var flaps = 0               // 0...3
     @Published var distanceRemaining = 850.0  // كم
+    private var posEast = 0.0   // كم شرق جدة
+    private var posNorth = 0.0  // كم شمال جدة
+    private var minDistanceInApproach = Double.greatestFiniteMagnitude
+    private var finalApproach = false
     @Published var runwayRemaining = 4200.0   // متر
     @Published var windDirection = 300.0
     @Published var windSpeed = 12.0        // عقدة
@@ -71,14 +75,10 @@ final class Simulator: ObservableObject {
     var routeBearing: Double {
         bearing(lat1: originLat, lon1: originLon, lat2: destLat, lon2: destLon)
     }
-    var latitude: Double {
-        let p = progress
-        return originLat + (destLat - originLat) * p
-    }
-    var longitude: Double {
-        let p = progress
-        return originLon + (destLon - originLon) * p
-    }
+    var latitude: Double { destLat + posNorth / 111.0 }
+    var longitude: Double { destLon + posEast / (111.0 * cos(destLat * .pi / 180)) }
+    /// الاتجاه من الطائرة إلى مطار جدة
+    var bearingToDest: Double { norm(atan2(-posEast, -posNorth) * 180 / .pi) }
     private var progress: Double {
         min(1, max(0, 1 - distanceRemaining / totalDistance))
     }
@@ -100,6 +100,13 @@ final class Simulator: ObservableObject {
         targetAltitude = 35000; targetSpeed = 450
         autopilot = false; gearDown = true; flaps = 1
         distanceRemaining = totalDistance
+        let back = (routeBearing + 180) * .pi / 180
+        posEast = totalDistance * sin(back) * -1
+        posNorth = totalDistance * cos(back) * -1
+        // الرياض شمال شرق جدة: إزاحة موجبة شرقاً وشمالاً
+        posEast = abs(posEast); posNorth = abs(posNorth)
+        minDistanceInApproach = .greatestFiniteMagnitude
+        finalApproach = false
         runwayRemaining = 4200
         windDirection = Double(Int.random(in: 260...340))
         windSpeed = mode == .professional ? Double(Int.random(in: 15...28)) : Double(Int.random(in: 6...16))
@@ -142,7 +149,7 @@ final class Simulator: ObservableObject {
 
     func setThrottle(_ v: Double) {
         throttle = min(100, max(0, v))
-        SoundEngine.shared.setThrottle(enginesOn ? max(12, throttle) : 0)
+        SoundEngine.shared.setFlight(throttle: enginesOn ? max(12, throttle) : 0, speed: speed)
     }
     func rotate() {
         guard phase == .takeoff else { return }
@@ -162,11 +169,12 @@ final class Simulator: ObservableObject {
     func toggleGear() {
         gearDown.toggle()
         announce(gearDown ? "Gear down." : "Gear up.", gearDown ? "العجلات نازلة." : "العجلات مرفوعة.")
-        SoundEngine.shared.haptic(.rigid)
+        SoundEngine.shared.gearSound()
     }
     func cycleFlaps() {
         flaps = (flaps + 1) % 4
         announce("Flaps \(flaps).", "القلابات على \(flaps).")
+        SoundEngine.shared.flapsSound()
     }
     func toggleAutopilot() {
         if mode == .professional && altitudeAboveGround < 1000 && phase != .setup {
@@ -200,6 +208,9 @@ final class Simulator: ObservableObject {
 
     private func tick() {
         let dt = 0.5 * timeScale   // ثواني محاكاة
+        if enginesOn {
+            SoundEngine.shared.setFlight(throttle: max(12, throttle), speed: speed)
+        }
         switch phase {
         case .takeoff: tickTakeoff(dt)
         case .airborne, .approach: tickAirborne(dt)
@@ -235,11 +246,24 @@ final class Simulator: ObservableObject {
     private func tickAirborne(_ dt: Double) {
         // الطيار الآلي
         if autopilot {
-            let altError = targetAltitude - altitude
-            pitch = min(14, max(-6, altError / 400))
+            var effectiveTarget = targetAltitude
+            if phase == .approach {
+                // مسار نزول تدريجي نحو المدرج، تحقق منه بمحاكاة رقمية كاملة
+                effectiveTarget = destElev + distanceRemaining * 150
+                // توجيه لنقطة اقتراب جنوب شرق المطار ثم اتجاه مباشر له
+                let fafDistance = hypot(posEast - 15, posNorth + 26)
+                if fafDistance < 12 { finalApproach = true }
+                targetHeading = finalApproach ? bearingToDest
+                    : norm(atan2(15 - posEast, -26 - posNorth) * 180 / .pi)
+                targetSpeed = distanceRemaining > 100 ? 250 : distanceRemaining > 40 ? 180 : 140
+            }
+            let altError = effectiveTarget - altitude
+            let feedforward = phase == .approach ? -5.0 : 0.0
+            pitch = min(phase == .approach ? 0 : 14, max(-12, feedforward + altError / 100))
             let hDiff = angleDiff(targetHeading, heading)
-            heading = norm(heading + max(-3, min(3, hDiff)) * dt / 3)
-            let desiredThrottle = min(95, max(25, targetSpeed / 4.8))
+            heading = norm(heading + max(-3 * dt, min(3 * dt, hDiff)))
+            let drag = (gearDown ? 35.0 : 0) + Double(flaps) * 18
+            let desiredThrottle = min(95, max(20, (targetSpeed + drag) / 4.8))
             setThrottle(throttle + (desiredThrottle - throttle) * min(1, dt * 0.05))
         }
         // السرعة نحو هدف الخانق مع مقاومة العجلات والقلابات
@@ -250,14 +274,21 @@ final class Simulator: ObservableObject {
         speed += (target - speed) * min(1, dt * 0.03)
 
         // الصعود والنزول
-        let vsTarget = pitch * max(60, speed * 0.55)
+        var vsTarget = pitch * max(90, speed * 0.85)
+        if phase == .approach && altitudeAboveGround < 300 { vsTarget = max(vsTarget, -300) }
+        if phase == .approach && altitudeAboveGround < 100 { vsTarget = max(vsTarget, -200) }
         verticalSpeed += (vsTarget - verticalSpeed) * min(1, dt * 0.08)
         altitude += verticalSpeed * dt / 60
 
-        // المسافة نحو جدة تتأثر بانحراف الاتجاه عن المسار
-        let diff = angleDiff(routeBearing, heading) * .pi / 180
+        // تحديث الموقع الفعلي حسب الاتجاه والسرعة
         let groundSpeedKmh = speed * 1.852
-        distanceRemaining -= groundSpeedKmh * cos(diff) * dt / 3600
+        let hRad = heading * .pi / 180
+        posEast += groundSpeedKmh * sin(hRad) * dt / 3600
+        posNorth += groundSpeedKmh * cos(hRad) * dt / 3600
+        distanceRemaining = hypot(posEast, posNorth)
+        if phase == .approach {
+            minDistanceInApproach = min(minDistanceInApproach, distanceRemaining)
+        }
 
         // رياح جانبية تدفع الاتجاه قليلاً في الاحترافي
         if mode == .professional && !autopilot {
@@ -271,14 +302,15 @@ final class Simulator: ObservableObject {
             cruiseAnnounced = true
             atc("Saudi 320, maintain flight level 350.", "وصلت ارتفاع الطيران. استمتع بالرحلة، وسرّع الزمن إن شئت.")
         }
-        if !approachAnnounced && distanceRemaining < 120 {
+        if !approachAnnounced && distanceRemaining < 260 {
             approachAnnounced = true
             phase = .approach
             targetAltitude = 3000
-            targetSpeed = 180
-            targetHeading = runwayHeading
+            targetSpeed = 250
+            targetHeading = bearingToDest.rounded()
+            if timeScale > 10 { timeScale = 10 }
             atc("Saudi 320, descend to 3000 feet, expect ILS runway 34 Jeddah.",
-                "ابدأ النزول إلى 3000 قدم، واتجه للمدرج 34 في جدة. أنزل العجلات والقلابات تدريجياً وخفف السرعة.")
+                "بدأ النزول التدريجي نحو جدة. خفضنا تسريع الزمن إلى 10 أضعاف. الطيار الآلي سيتبع مسار النزول ويخفف السرعة مرحلياً، وأنزل العجلات والقلابات قبل الاقتراب النهائي.")
         }
 
         // نداءات الارتفاع عند الاقتراب
@@ -294,11 +326,11 @@ final class Simulator: ObservableObject {
         // تحذيرات
         if speed < 115 && altitudeAboveGround > 200 && Date() > stallWarnedAt {
             stallWarnedAt = Date().addingTimeInterval(8)
-            SoundEngine.shared.beep(frequency: 660)
+            SoundEngine.shared.warning(stall: true)
             announce("Stall, stall.", "تحذير انهيار: زد الخانق واخفض المقدمة.")
         }
         if altitudeAboveGround < 1000 && verticalSpeed < -1800 {
-            SoundEngine.shared.beep(frequency: 520)
+            SoundEngine.shared.warning(stall: false)
             announce("Sink rate. Pull up.", "معدل نزول خطير. ارفع المقدمة.")
         }
 
@@ -307,10 +339,14 @@ final class Simulator: ObservableObject {
             touchdown()
         } else if altitude <= destElev + 5 && distanceRemaining >= 3 {
             fail("لامست الأرض قبل المطار. حافظ على الارتفاع حتى الاقتراب النهائي.")
-        } else if distanceRemaining < -5 {
+        } else if phase == .approach && distanceRemaining > minDistanceInApproach + 12 && altitudeAboveGround > 800 {
             if mode == .simplified {
-                distanceRemaining = 25
+                posEast = 15; posNorth = -26
+                finalApproach = false
+                distanceRemaining = hypot(posEast, posNorth)
+                minDistanceInApproach = .greatestFiniteMagnitude
                 altitude = max(altitude, 4000)
+                targetHeading = bearingToDest.rounded()
                 lastCalloutAltitude = Int.max
                 atc("Saudi 320, go around. Vectoring you back for another approach.",
                     "تجاوزت المطار عالياً. أعدنا توجيهك لمحاولة هبوط أخرى: انزل وخفف السرعة.")
@@ -343,8 +379,7 @@ final class Simulator: ObservableObject {
         touchdownVS = verticalSpeed
         touchdownSpeed = speed
         phase = .rollout
-        SoundEngine.shared.haptic(.heavy)
-        SoundEngine.shared.beep(frequency: 440, duration: 0.15)
+        SoundEngine.shared.touchdownSound()
         if !gearDown {
             fail("هبطت دون عجلات. أنزل العجلات قبل الاقتراب النهائي.")
             return

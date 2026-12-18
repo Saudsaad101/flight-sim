@@ -107,6 +107,7 @@ struct ContentView: View {
                         Button(sim.gearDown ? "Gear Up — ارفع العجلات" : "Gear Down — أنزل العجلات") {
                             sim.toggleGear()
                         }
+                        .accessibilityHint(sim.gearDown ? "العجلات نازلة الآن، ارفعها بعد الإقلاع" : "العجلات مرفوعة الآن، أنزلها قبل الهبوط")
                         Button("Flaps \(sim.flaps) — بدّل القلابات") { sim.cycleFlaps() }
                             .accessibilityHint("القلابات تزيد الرفع عند السرعات المنخفضة")
                         Picker("تسريع الزمن", selection: $sim.timeScale) {
@@ -143,10 +144,15 @@ struct ContentView: View {
         VStack(alignment: .leading) {
             Text("Throttle: \(Int(sim.throttle)) بالمئة")
             HStack {
-                Button("خفف") { sim.setThrottle(sim.throttle - 10) }
+                Button("خفف الخانق") { sim.setThrottle(sim.throttle - 10) }
+                    .accessibilityHint("ينقص قوة المحركات 10 بالمئة")
                 Slider(value: Binding(get: { sim.throttle },
                                       set: { sim.setThrottle($0) }), in: 0...100, step: 5)
-                Button("زد") { sim.setThrottle(sim.throttle + 10) }
+                    .accessibilityLabel("Throttle، منزلق الخانق")
+                    .accessibilityValue("\(Int(sim.throttle)) بالمئة")
+                    .accessibilityHint("اسحب لأعلى أو أسفل بـ VoiceOver لتعديل قوة المحركات")
+                Button("زد الخانق") { sim.setThrottle(sim.throttle + 10) }
+                    .accessibilityHint("يزيد قوة المحركات 10 بالمئة")
             }
         }
         .accessibilityElement(children: .contain)

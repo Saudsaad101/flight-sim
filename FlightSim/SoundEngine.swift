@@ -2,66 +2,100 @@ import Foundation
 import AVFoundation
 import UIKit
 
-/// أصوات مولدة برمجياً: ضجيج محرك متصاعد مع الخانق، ونغمات تحذير،
-/// ونداءات بصوت مولد إنجليزي مع ترجمة عربية اختيارية.
+/// أصوات مولدة برمجياً بالكامل، دون أي تسجيلات محمية:
+/// طبقة محرك نفاث (ضجيج مصفى وطنين)، طبقة رياح تزيد مع السرعة،
+/// أجواء مقصورة خفيفة، أصوات ميكانيكية للعجلات والقلابات واللمس،
+/// نداءات إنجليزية بصوت مولد مع ترجمة عربية اختيارية، وتحذيرات مميزة النغمة.
 final class SoundEngine {
     static let shared = SoundEngine()
     private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    private let enginePlayer = AVAudioPlayerNode()
+    private let windPlayer = AVAudioPlayerNode()
+    private let cabinPlayer = AVAudioPlayerNode()
     private let synth = AVSpeechSynthesizer()
     private var started = false
     var enabled = true
 
     private init() {
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: nil)
+        for p in [enginePlayer, windPlayer, cabinPlayer] {
+            engine.attach(p)
+            engine.connect(p, to: engine.mainMixerNode, format: nil)
+        }
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
     }
 
-    func startEngineSound() {
-        guard enabled, !started else { return }
+    private func noiseBuffer(filter: Float, humFrequency: Float, humLevel: Float) -> AVAudioPCMBuffer? {
         let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
-        let frames = AVAudioFrameCount(44100)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
+        let frames = AVAudioFrameCount(44100 * 2)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
         buffer.frameLength = frames
         let data = buffer.floatChannelData![0]
         var last: Float = 0
         for i in 0..<Int(frames) {
-            // ضجيج مرشح منخفضاً يشبه هدير محرك نفاث
             let white = Float.random(in: -1...1)
-            last = last * 0.92 + white * 0.08
-            let hum = sin(Float(i) * 2 * .pi * 90 / 44100) * 0.05
-            data[i] = last * 1.6 + hum
+            last = last * filter + white * (1 - filter)
+            let hum = sin(Float(i) * 2 * .pi * humFrequency / 44100) * humLevel
+            // تلاشٍ عند الطرفين حتى لا يظهر قطع عند التكرار
+            let edge = min(Float(i), Float(frames) - Float(i)) / 4000
+            data[i] = (last * 2.2 + hum) * min(1, edge)
         }
+        return buffer
+    }
+
+    func startEngineSound() {
+        guard enabled, !started else { return }
         if !engine.isRunning { try? engine.start() }
-        player.scheduleBuffer(buffer, at: nil, options: .loops)
-        player.volume = 0.05
-        player.play()
+        if let b = noiseBuffer(filter: 0.94, humFrequency: 85, humLevel: 0.06) {
+            enginePlayer.scheduleBuffer(b, at: nil, options: .loops)
+            enginePlayer.volume = 0.06
+            enginePlayer.play()
+        }
+        if let b = noiseBuffer(filter: 0.55, humFrequency: 0, humLevel: 0) {
+            windPlayer.scheduleBuffer(b, at: nil, options: .loops)
+            windPlayer.volume = 0
+            windPlayer.play()
+        }
+        if let b = noiseBuffer(filter: 0.985, humFrequency: 120, humLevel: 0.015) {
+            cabinPlayer.scheduleBuffer(b, at: nil, options: .loops)
+            cabinPlayer.volume = 0.035
+            cabinPlayer.play()
+        }
         started = true
     }
 
-    func setThrottle(_ percent: Double) {
+    /// مستويات الصوت تتبع الخانق وسرعة الهواء كما في الطائرة الحقيقية.
+    func setFlight(throttle: Double, speed: Double) {
         guard started else { return }
-        player.volume = Float(0.04 + percent / 100 * 0.5)
-        player.rate = Float(0.8 + percent / 100 * 0.7)
+        enginePlayer.volume = Float(0.05 + throttle / 100 * 0.55)
+        enginePlayer.rate = Float(0.75 + throttle / 100 * 0.8)
+        windPlayer.volume = Float(min(0.4, speed / 450 * 0.4))
+        windPlayer.rate = Float(0.7 + speed / 450 * 0.7)
     }
 
+    func setThrottle(_ percent: Double) { setFlight(throttle: percent, speed: 0) }
+
     func stopEngineSound() {
-        player.stop()
+        enginePlayer.stop(); windPlayer.stop(); cabinPlayer.stop()
         started = false
     }
 
-    func beep(frequency: Double = 880, duration: Double = 0.25) {
+    // MARK: - أصوات ميكانيكية
+
+    private func burst(duration: Double, filter: Float, level: Float, thump: Float = 0) {
         guard enabled else { return }
         let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
         let frames = AVAudioFrameCount(44100 * duration)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
         buffer.frameLength = frames
         let data = buffer.floatChannelData![0]
+        var last: Float = 0
         for i in 0..<Int(frames) {
-            let fade = 1 - Float(i) / Float(frames)
-            data[i] = sin(Float(i) * 2 * .pi * Float(frequency) / 44100) * 0.3 * fade
+            let white = Float.random(in: -1...1)
+            last = last * filter + white * (1 - filter)
+            let decay = exp(-Float(i) / (44100 * Float(duration) * 0.35))
+            let low = sin(Float(i) * 2 * .pi * 55 / 44100) * thump * decay
+            data[i] = last * level * decay + low
         }
         if !engine.isRunning { try? engine.start() }
         let p = AVAudioPlayerNode()
@@ -73,17 +107,75 @@ final class SoundEngine {
         p.play()
     }
 
+    /// صوت نزول العجلات: هدير هواء وطقطقة قفل.
+    func gearSound() {
+        burst(duration: 1.2, filter: 0.7, level: 0.5)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            self?.burst(duration: 0.25, filter: 0.3, level: 0.7, thump: 0.4)
+            self?.haptic(.rigid)
+        }
+    }
+
+    /// صوت تحرك القلابات: أزيز محرك كهربائي قصير.
+    func flapsSound() {
+        beep(frequency: 220, duration: 0.7, level: 0.12)
+        burst(duration: 0.7, filter: 0.9, level: 0.25)
+    }
+
+    /// صدمة اللمس: ضربة منخفضة واهتزاز.
+    func touchdownSound() {
+        burst(duration: 0.6, filter: 0.85, level: 0.8, thump: 0.9)
+        haptic(.heavy)
+    }
+
+    func beep(frequency: Double = 880, duration: Double = 0.25, level: Float = 0.3) {
+        guard enabled else { return }
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+        let frames = AVAudioFrameCount(44100 * duration)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
+        buffer.frameLength = frames
+        let data = buffer.floatChannelData![0]
+        for i in 0..<Int(frames) {
+            let fade = 1 - Float(i) / Float(frames)
+            data[i] = sin(Float(i) * 2 * .pi * Float(frequency) / 44100) * level * fade
+        }
+        if !engine.isRunning { try? engine.start() }
+        let p = AVAudioPlayerNode()
+        engine.attach(p)
+        engine.connect(p, to: engine.mainMixerNode, format: format)
+        p.scheduleBuffer(buffer) { [weak self] in
+            DispatchQueue.main.async { self?.engine.detach(p) }
+        }
+        p.play()
+    }
+
+    /// تحذيرات مميزة: الانهيار نغمة متقطعة حادة، والأرض نغمة منخفضة مزدوجة.
+    func warning(stall: Bool) {
+        if stall {
+            beep(frequency: 980, duration: 0.18, level: 0.35)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                self?.beep(frequency: 980, duration: 0.18, level: 0.35)
+            }
+        } else {
+            beep(frequency: 440, duration: 0.3, level: 0.35)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.beep(frequency: 440, duration: 0.3, level: 0.35)
+            }
+        }
+    }
+
     /// نداء إنجليزي واقعي، تليه ترجمة عربية إذا فُعّلت.
     func callout(_ english: String, arabic: String? = nil, translate: Bool) {
         guard enabled else { return }
         let u = AVSpeechUtterance(string: english)
         u.voice = AVSpeechSynthesisVoice(language: "en-US")
-        u.rate = 0.52
+        u.rate = 0.48
+        u.pitchMultiplier = 0.92
         synth.speak(u)
         if translate, let arabic {
             let a = AVSpeechUtterance(string: arabic)
             a.voice = AVSpeechSynthesisVoice(language: "ar-SA")
-            a.rate = 0.55
+            a.rate = 0.52
             synth.speak(a)
         }
     }
@@ -92,7 +184,7 @@ final class SoundEngine {
         guard enabled else { return }
         let u = AVSpeechUtterance(string: text)
         u.voice = AVSpeechSynthesisVoice(language: "ar-SA")
-        u.rate = 0.55
+        u.rate = 0.52
         synth.speak(u)
     }
 
