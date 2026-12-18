@@ -20,43 +20,76 @@ final class SoundEngine {
     private var realEngine: AVAudioPlayer?
     private var started = false
     var enabled = true
+    /// صيغة واحدة صريحة لكل الوصلات وكل الـbuffers.
+    /// الوصل بـ format: nil ثم جدولة buffers أحادية 44100Hz كان يسبب
+    /// تعارض صيغة ينهار به AVAudioEngine عند تشغيل المحركات.
+    private let audioFormat: AVAudioFormat
+    /// عقد جاهزة للأصوات القصيرة، موصولة منذ البداية، حتى لا نضيف
+    /// أو نفصل عقداً أثناء تشغيل المحرك.
+    private let oneShotPlayers: [AVAudioPlayerNode]
+    private var nextOneShot = 0
 
     private init() {
-        for p in [enginePlayer, windPlayer, cabinPlayer, fanPlayer, exhaustPlayer] {
-            engine.attach(p)
-            engine.connect(p, to: engine.mainMixerNode, format: nil)
-        }
+        // جلسة الصوت أولاً حتى تستقر صيغة العتاد قبل أي وصل.
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
+        audioFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)
+            ?? engine.mainMixerNode.outputFormat(forBus: 0)
+        oneShotPlayers = (0..<8).map { _ in AVAudioPlayerNode() }
+        for p in [enginePlayer, windPlayer, cabinPlayer, fanPlayer, exhaustPlayer] + oneShotPlayers {
+            engine.attach(p)
+            engine.connect(p, to: engine.mainMixerNode, format: audioFormat)
+        }
     }
 
-    private func noiseBuffer(filter: Float, humFrequency: Float, humLevel: Float) -> AVAudioPCMBuffer? {
-        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
-        let frames = AVAudioFrameCount(44100 * 2)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
+    /// لا نشغّل أي عقدة إلا والمحرك يعمل فعلاً؛ play() على محرك
+    /// متوقف يرمي استثناءً ينهار به التطبيق.
+    private func ensureEngineRunning() -> Bool {
+        if engine.isRunning { return true }
+        do {
+            try engine.start()
+            return engine.isRunning
+        } catch {
+            return false
+        }
+    }
+
+    /// Buffer بصيغة audioFormat نفسها، يملأ كل قنواته بقيمة العينة.
+    private func makeBuffer(seconds: Double, sample: (Int) -> Float) -> AVAudioPCMBuffer? {
+        let frames = AVAudioFrameCount(audioFormat.sampleRate * seconds)
+        guard frames > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: frames),
+              let channels = buffer.floatChannelData else { return nil }
         buffer.frameLength = frames
-        let data = buffer.floatChannelData![0]
-        var last: Float = 0
         for i in 0..<Int(frames) {
-            let white = Float.random(in: -1...1)
-            last = last * filter + white * (1 - filter)
-            let hum = sin(Float(i) * 2 * .pi * humFrequency / 44100) * humLevel
-            // تلاشٍ عند الطرفين حتى لا يظهر قطع عند التكرار
-            let edge = min(Float(i), Float(frames) - Float(i)) / 4000
-            data[i] = (last * 2.2 + hum) * min(1, edge)
+            let value = sample(i)
+            for ch in 0..<Int(audioFormat.channelCount) {
+                channels[ch][i] = value
+            }
         }
         return buffer
     }
 
+    private func noiseBuffer(filter: Float, humFrequency: Float, humLevel: Float) -> AVAudioPCMBuffer? {
+        let rate = Float(audioFormat.sampleRate)
+        let frames = rate * 2
+        var last: Float = 0
+        return makeBuffer(seconds: 2) { i in
+            let white = Float.random(in: -1...1)
+            last = last * filter + white * (1 - filter)
+            let hum = sin(Float(i) * 2 * .pi * humFrequency / rate) * humLevel
+            // تلاشٍ عند الطرفين حتى لا يظهر قطع عند التكرار
+            let edge = min(Float(i), frames - Float(i)) / 4000
+            return (last * 2.2 + hum) * min(1, edge)
+        }
+    }
+
     /// رنين مروحة توافقي: تردد أساسي وتوافقياته، تتصاعد حدته مع الدفع.
     private func fanBuffer() -> AVAudioPCMBuffer? {
-        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
-        let frames = AVAudioFrameCount(44100 * 2)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
-        buffer.frameLength = frames
-        let data = buffer.floatChannelData![0]
-        for i in 0..<Int(frames) {
-            let t = Float(i) / 44100
+        let rate = Float(audioFormat.sampleRate)
+        let frames = rate * 2
+        return makeBuffer(seconds: 2) { i in
+            let t = Float(i) / rate
             var v: Float = 0
             // شفرات المروحة: أساسي حول 380 هرتز وتوافقيات متناقصة
             for (mult, level) in [(Float(1), Float(0.5)), (2, 0.28), (3, 0.16), (4.02, 0.09), (5.98, 0.05)] {
@@ -64,15 +97,16 @@ final class SoundEngine {
             }
             // اهتزاز طفيف في الحدّة يعطي إحساس الدوران
             v *= 0.9 + 0.1 * sin(2 * .pi * 7 * t)
-            let edge = min(Float(i), Float(frames) - Float(i)) / 4000
-            data[i] = v * 0.35 * min(1, edge)
+            let edge = min(Float(i), frames - Float(i)) / 4000
+            return v * 0.35 * min(1, edge)
         }
-        return buffer
     }
 
     func startEngineSound() {
         guard enabled, !started else { return }
-        if !engine.isRunning { try? engine.start() }
+        // إن فشل بدء المحرك نتجاوز الطبقات المولدة ونبقي التسجيل
+        // الحقيقي والنداءات، بدل الانهيار.
+        if ensureEngineRunning() {
         if let b = noiseBuffer(filter: 0.94, humFrequency: 85, humLevel: 0.06) {
             enginePlayer.scheduleBuffer(b, at: nil, options: .loops)
             enginePlayer.volume = 0.06
@@ -97,6 +131,7 @@ final class SoundEngine {
             exhaustPlayer.scheduleBuffer(b, at: nil, options: .loops)
             exhaustPlayer.volume = 0.08
             exhaustPlayer.play()
+        }
         }
         if let url = Bundle.main.url(forResource: "engine-loop", withExtension: "mp3"),
            let player = try? AVAudioPlayer(contentsOf: url) {
@@ -139,29 +174,29 @@ final class SoundEngine {
 
     // MARK: - أصوات ميكانيكية
 
+    /// تشغيل صوت قصير على عقدة جاهزة من المجموعة، بلا إضافة أو فصل
+    /// عقد أثناء عمل المحرك.
+    private func playOneShot(_ buffer: AVAudioPCMBuffer) {
+        guard ensureEngineRunning() else { return }
+        let p = oneShotPlayers[nextOneShot % oneShotPlayers.count]
+        nextOneShot += 1
+        p.stop()
+        p.scheduleBuffer(buffer, at: nil, options: [])
+        p.play()
+    }
+
     private func burst(duration: Double, filter: Float, level: Float, thump: Float = 0) {
         guard enabled else { return }
-        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
-        let frames = AVAudioFrameCount(44100 * duration)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
-        buffer.frameLength = frames
-        let data = buffer.floatChannelData![0]
+        let rate = Float(audioFormat.sampleRate)
         var last: Float = 0
-        for i in 0..<Int(frames) {
+        guard let buffer = makeBuffer(seconds: duration, sample: { i in
             let white = Float.random(in: -1...1)
             last = last * filter + white * (1 - filter)
-            let decay = exp(-Float(i) / (44100 * Float(duration) * 0.35))
-            let low = sin(Float(i) * 2 * .pi * 55 / 44100) * thump * decay
-            data[i] = last * level * decay + low
-        }
-        if !engine.isRunning { try? engine.start() }
-        let p = AVAudioPlayerNode()
-        engine.attach(p)
-        engine.connect(p, to: engine.mainMixerNode, format: format)
-        p.scheduleBuffer(buffer) { [weak self] in
-            DispatchQueue.main.async { self?.engine.detach(p) }
-        }
-        p.play()
+            let decay = exp(-Float(i) / (rate * Float(duration) * 0.35))
+            let low = sin(Float(i) * 2 * .pi * 55 / rate) * thump * decay
+            return last * level * decay + low
+        }) else { return }
+        playOneShot(buffer)
     }
 
     /// صوت نزول العجلات: هدير هواء وطقطقة قفل.
@@ -187,23 +222,13 @@ final class SoundEngine {
 
     func beep(frequency: Double = 880, duration: Double = 0.25, level: Float = 0.3) {
         guard enabled else { return }
-        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
-        let frames = AVAudioFrameCount(44100 * duration)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
-        buffer.frameLength = frames
-        let data = buffer.floatChannelData![0]
-        for i in 0..<Int(frames) {
-            let fade = 1 - Float(i) / Float(frames)
-            data[i] = sin(Float(i) * 2 * .pi * Float(frequency) / 44100) * level * fade
-        }
-        if !engine.isRunning { try? engine.start() }
-        let p = AVAudioPlayerNode()
-        engine.attach(p)
-        engine.connect(p, to: engine.mainMixerNode, format: format)
-        p.scheduleBuffer(buffer) { [weak self] in
-            DispatchQueue.main.async { self?.engine.detach(p) }
-        }
-        p.play()
+        let rate = Float(audioFormat.sampleRate)
+        let frames = rate * Float(duration)
+        guard let buffer = makeBuffer(seconds: duration, sample: { i in
+            let fade = 1 - Float(i) / frames
+            return sin(Float(i) * 2 * .pi * Float(frequency) / rate) * level * fade
+        }) else { return }
+        playOneShot(buffer)
     }
 
     /// تحذيرات مميزة: الانهيار نغمة متقطعة حادة، والأرض نغمة منخفضة مزدوجة.
