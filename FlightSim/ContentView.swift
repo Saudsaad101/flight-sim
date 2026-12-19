@@ -111,11 +111,22 @@ struct ContentView: View {
                         .accessibilityHint(sim.gearDown ? "العجلات نازلة الآن، ارفعها بعد الإقلاع" : "العجلات مرفوعة الآن، أنزلها قبل الهبوط")
                         Button("Flaps \(sim.flaps) — بدّل القلابات") { sim.cycleFlaps() }
                             .accessibilityHint("القلابات تزيد الرفع عند السرعات المنخفضة")
-                        Text("تسريع الزمن").font(.headline)
-                            .accessibilityAddTraits(.isHeader)
-                        timeScaleButton(1.0, "سرعة طبيعية", "زمن حقيقي، الرحلة نحو ساعة ونصف")
-                        timeScaleButton(10.0, "تسريع 10 أضعاف", "الطيران نحو 9 دقائق")
-                        timeScaleButton(60.0, "تسريع 60 ضعفاً", "الطيران نحو دقيقة ونصف، ويخفض تلقائياً عند الاقتراب")
+                        Button {
+                            let next: Double = sim.timeScale == 1 ? 10 : (sim.timeScale == 10 ? 60 : 1)
+                            setTimeScale(next)
+                        } label: {
+                            HStack {
+                                Text("سرعة المحاكاة")
+                                Spacer()
+                                Text(timeScaleName).foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: 44)
+                        }
+                        .accessibilityLabel("سرعة المحاكاة: \(timeScaleName)")
+                        .accessibilityHint("اضغط للتبديل، أو استخدم إجراءات الروتور لاختيار سرعة محددة")
+                        .accessibilityAction(named: "سرعة طبيعية") { setTimeScale(1) }
+                        .accessibilityAction(named: "تسريع 10 أضعاف") { setTimeScale(10) }
+                        .accessibilityAction(named: "تسريع 60 ضعفاً") { setTimeScale(60) }
                     }
                 }
 
@@ -129,23 +140,14 @@ struct ContentView: View {
         }
     }
 
-    private func timeScaleButton(_ value: Double, _ name: String, _ hint: String) -> some View {
-        let selected = sim.timeScale == value
-        return Button {
-            sim.timeScale = value
-            SoundEngine.shared.speakArabic(selected ? "\(name)، مختارة" : "اخترت \(name)")
-        } label: {
-            HStack {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                Text(name).font(.body)
-                Spacer()
-                if selected { Text("مختارة").foregroundStyle(.secondary) }
-            }
-            .frame(minHeight: 44)
-        }
-        .accessibilityLabel("\(name)\(selected ? "، مختارة الآن" : "")")
-        .accessibilityHint(hint)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
+    private var timeScaleName: String {
+        sim.timeScale == 1 ? "طبيعية" : (sim.timeScale == 60 ? "60 ضعفاً" : "10 أضعاف")
+    }
+
+    private func setTimeScale(_ value: Double) {
+        sim.timeScale = value
+        let name = value == 1 ? "سرعة طبيعية" : (value == 60 ? "تسريع 60 ضعفاً" : "تسريع 10 أضعاف")
+        SoundEngine.shared.speakArabic("اخترت \(name)")
     }
 
     private func instrument(_ name: String, _ value: String, _ hint: String) -> some View {
