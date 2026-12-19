@@ -110,33 +110,7 @@ final class SoundEngine {
         guard enabled, !started else { return }
         // إن فشل بدء المحرك نتجاوز الطبقات المولدة ونبقي التسجيل
         // الحقيقي والنداءات، بدل الانهيار.
-        if ensureEngineRunning() {
-        if let b = noiseBuffer(filter: 0.94, humFrequency: 85, humLevel: 0.06) {
-            enginePlayer.scheduleBuffer(b, at: nil, options: .loops)
-            enginePlayer.volume = 0.06
-            enginePlayer.play()
-        }
-        if let b = noiseBuffer(filter: 0.55, humFrequency: 0, humLevel: 0) {
-            windPlayer.scheduleBuffer(b, at: nil, options: .loops)
-            windPlayer.volume = 0
-            windPlayer.play()
-        }
-        if let b = noiseBuffer(filter: 0.985, humFrequency: 120, humLevel: 0.015) {
-            cabinPlayer.scheduleBuffer(b, at: nil, options: .loops)
-            cabinPlayer.volume = 0.035
-            cabinPlayer.play()
-        }
-        if let b = fanBuffer() {
-            fanPlayer.scheduleBuffer(b, at: nil, options: .loops)
-            fanPlayer.volume = 0.02
-            fanPlayer.play()
-        }
-        if let b = noiseBuffer(filter: 0.995, humFrequency: 42, humLevel: 0.22) {
-            exhaustPlayer.scheduleBuffer(b, at: nil, options: .loops)
-            exhaustPlayer.volume = 0.08
-            exhaustPlayer.play()
-        }
-        }
+        _ = ensureEngineRunning()
         if let url = Bundle.main.url(forResource: "engine-loop", withExtension: "mp3"),
            let player = try? AVAudioPlayer(contentsOf: url) {
             player.numberOfLoops = -1
@@ -152,20 +126,9 @@ final class SoundEngine {
     /// مستويات الصوت تتبع الخانق وسرعة الهواء كما في الطائرة الحقيقية.
     func setFlight(throttle: Double, speed: Double) {
         guard started else { return }
-        // ضجيج نفاث عريض يتصاعد مع الدفع
-        enginePlayer.volume = Float(0.02 + throttle / 100 * 0.18)
-        enginePlayer.rate = Float(0.75 + throttle / 100 * 0.8)
-        // رنين المروحة: حدّته وحجمه يتبعان دوران المحرك، أوضح عند الإقلاع
-        fanPlayer.volume = Float(0.008 + pow(throttle / 100, 1.6) * 0.14)
-        fanPlayer.rate = Float(0.55 + throttle / 100 * 1.15)
-        // هدير العادم المنخفض: قوة جسدية عند الدفع العالي
-        exhaustPlayer.volume = Float(0.03 + pow(throttle / 100, 2) * 0.22)
-        exhaustPlayer.rate = Float(0.8 + throttle / 100 * 0.45)
-        // التسجيل الحقيقي هو الطبقة الرئيسة، والمولد يدعمها بهدوء
-        realEngine?.volume = Float(0.06 + throttle / 100 * 0.62 + speed / 450 * 0.12)
-        realEngine?.rate = Float(0.82 + throttle / 100 * 0.38)
-        windPlayer.volume = Float(min(0.32, speed / 450 * 0.32))
-        windPlayer.rate = Float(0.7 + speed / 450 * 0.7)
+        // التسجيل الحقيقي المعالج هو الصوت المستمر الوحيد، بلا طبقات ضجيج مولدة.
+        realEngine?.volume = Float(min(1.0, 0.10 + throttle / 100 * 0.72 + speed / 450 * 0.18))
+        realEngine?.rate = Float(0.88 + throttle / 100 * 0.24)
     }
 
     func setThrottle(_ percent: Double) { setFlight(throttle: percent, speed: 0) }
@@ -251,13 +214,15 @@ final class SoundEngine {
     }
 
     /// نداء إنجليزي واقعي، تليه ترجمة عربية إذا فُعّلت.
-    func callout(_ english: String, arabic: String? = nil, translate: Bool) {
+    func callout(_ english: String, arabic: String? = nil, translate: Bool, radio: Bool = false) {
         guard enabled else { return }
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        if radio { beep(frequency: 1400, duration: 0.05, level: 0.12) }
         let u = AVSpeechUtterance(string: english)
         u.voice = AVSpeechSynthesisVoice(language: "en-US")
         u.rate = Float(min(0.78, 0.52 * speechRateFactor))
-        u.pitchMultiplier = 0.92
+        u.pitchMultiplier = radio ? 0.82 : 0.92
+        u.volume = radio ? 1.0 : 0.9
         synth.speak(u)
         if translate, let arabic {
             let a = AVSpeechUtterance(string: arabic)

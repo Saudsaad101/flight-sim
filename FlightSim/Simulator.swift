@@ -433,7 +433,7 @@ final class Simulator: ObservableObject {
     private func atc(_ english: String, _ arabic: String) {
         atcMessage = arabic
         SoundEngine.shared.enabled = soundOn
-        SoundEngine.shared.callout(english, arabic: arabic, translate: translateCallouts)
+        SoundEngine.shared.callout(english, arabic: arabic, translate: translateCallouts, radio: true)
     }
     private func norm(_ a: Double) -> Double {
         var x = a.truncatingRemainder(dividingBy: 360)
